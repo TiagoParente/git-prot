@@ -1,0 +1,30 @@
+# Binaries & build artifacts
+/build/bin/
+/build/dist/
+*.exe
+*.deb
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend
+/frontend/node_modules/
+/frontend/dist/
+/frontend/wailsjs/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+id_rsa
+id_ed25519
+id_ecdsa
+id_dsa
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

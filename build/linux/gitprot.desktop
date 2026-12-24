@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=gitProt
+GenericName=Git Workspace & Secret Vault
+Comment=Workspace desktop local-first para repositórios Git/GitHub, issues offline e cofre SSH
+Exec=/usr/bin/gitprot
+Icon=gitprot
+Terminal=false
+Categories=Development;
+Keywords=git;github;ssh;vault;deploy;
+StartupWMClass=gitprot
