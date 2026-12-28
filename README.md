@@ -14,7 +14,7 @@ Status em lote, *issues* offline, docs Markdown e cofre de chaves SSH/deploy —
 </p>
 
 <p>
-  <img alt="Versão" src="https://img.shields.io/badge/version-0.1.0-6E56CF?style=flat-square">
+  <img alt="Versão" src="https://img.shields.io/badge/version-0.2.0-6E56CF?style=flat-square">
   <img alt="Licença MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
   <img alt="Go" src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white">
   <img alt="Wails v2" src="https://img.shields.io/badge/Wails-v2-DF0000?style=flat-square">
@@ -84,7 +84,7 @@ Se você gerar um GIF animado depois, basta trocar overview.png acima por docs/s
 > O pacote `.deb` oficial será publicado na aba **Releases** na versão `v0.1.0`.
 
 ```bash
-sudo apt install ./gitprot_0.1.0_amd64.deb
+sudo apt install ./gitprot_0.2.0_amd64.deb
 ```
 
 O app aparece automaticamente no menu de aplicativos com ícone próprio. Seu banco em `~/.config/gitprot/` é preservado entre atualizações.
