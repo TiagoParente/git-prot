@@ -254,35 +254,100 @@ func CloneRepositories(ctx context.Context, req CloneRequest) ([]model.CloneRepo
 	}
 
 	results := make([]model.CloneRepoResult, len(req.Items))
-	jobs := make(chan int, len(req.Items))
-	for i := range req.Items {
-		jobs <- i
-	}
-	close(jobs)
-
 	emit := func(ev model.CloneProgressEvent) {
 		if req.OnProgress != nil {
 			req.OnProgress(ev)
 		}
 	}
 
-	var destMu sync.Mutex
+	// Pre-claim destination paths in input order so duplicate detection is deterministic across workers.
+	type preparedCloneJob struct {
+		idx      int
+		owner    string
+		name     string
+		branch   string
+		fullName string
+		cloneURL string
+		destPath string
+	}
+	jobs := make(chan preparedCloneJob, len(req.Items))
 	claimedDest := make(map[string]struct{}, len(req.Items))
+	for i, item := range req.Items {
+		owner := strings.TrimSpace(item.Owner)
+		name := strings.TrimSpace(item.Name)
+		branch := strings.TrimSpace(item.Branch)
+		if branch == "" {
+			branch = strings.TrimSpace(item.DefaultBranch)
+		}
+		fullName := owner + "/" + name
+		res := model.CloneRepoResult{
+			FullName: fullName,
+			Name:     name,
+			Branch:   branch,
+		}
+
+		cloneURL, urlErr := BuildGitHubCloneURLWithHost(owner, name, proto, req.SSHHost)
+		if urlErr != nil {
+			res.Status = "error"
+			res.Error = urlErr.Error()
+			results[i] = res
+			emit(model.CloneProgressEvent{
+				RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
+				Status: res.Status, Error: res.Error,
+			})
+			continue
+		}
+
+		destPath, pathErr := SafeCloneDestPath(resolvedRoot, name)
+		if pathErr != nil {
+			res.Status = "error"
+			res.Error = pathErr.Error()
+			results[i] = res
+			emit(model.CloneProgressEvent{
+				RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
+				Status: res.Status, Error: res.Error,
+			})
+			continue
+		}
+
+		destKey := filepath.Clean(destPath)
+		if _, duplicate := claimedDest[destKey]; duplicate {
+			res.Status = "error"
+			res.Error = "pasta de destino duplicada neste lote"
+			results[i] = res
+			emit(model.CloneProgressEvent{
+				RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
+				Status: res.Status, Error: res.Error,
+			})
+			continue
+		}
+		claimedDest[destKey] = struct{}{}
+
+		jobs <- preparedCloneJob{
+			idx:      i,
+			owner:    owner,
+			name:     name,
+			branch:   branch,
+			fullName: fullName,
+			cloneURL: cloneURL,
+			destPath: destPath,
+		}
+	}
+	close(jobs)
 
 	var wg sync.WaitGroup
 	for w := 0; w < concurrency; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				item := req.Items[idx]
-				owner := strings.TrimSpace(item.Owner)
-				name := strings.TrimSpace(item.Name)
-				branch := strings.TrimSpace(item.Branch)
-				if branch == "" {
-					branch = strings.TrimSpace(item.DefaultBranch)
-				}
-				fullName := owner + "/" + name
+			for job := range jobs {
+				idx := job.idx
+				owner := job.owner
+				name := job.name
+				branch := job.branch
+				fullName := job.fullName
+				cloneURL := job.cloneURL
+				destPath := job.destPath
 				res := model.CloneRepoResult{
 					FullName: fullName,
 					Name:     name,
@@ -292,48 +357,6 @@ func CloneRepositories(ctx context.Context, req CloneRequest) ([]model.CloneRepo
 				if err := ctx.Err(); err != nil {
 					res.Status = "skipped"
 					res.Error = "operação cancelada"
-					results[idx] = res
-					emit(model.CloneProgressEvent{
-						RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
-						Status: res.Status, Error: res.Error,
-					})
-					continue
-				}
-
-				cloneURL, urlErr := BuildGitHubCloneURLWithHost(owner, name, proto, req.SSHHost)
-				if urlErr != nil {
-					res.Status = "error"
-					res.Error = urlErr.Error()
-					results[idx] = res
-					emit(model.CloneProgressEvent{
-						RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
-						Status: res.Status, Error: res.Error,
-					})
-					continue
-				}
-
-				destPath, pathErr := SafeCloneDestPath(resolvedRoot, name)
-				if pathErr != nil {
-					res.Status = "error"
-					res.Error = pathErr.Error()
-					results[idx] = res
-					emit(model.CloneProgressEvent{
-						RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
-						Status: res.Status, Error: res.Error,
-					})
-					continue
-				}
-
-				destKey := filepath.Clean(destPath)
-				destMu.Lock()
-				_, duplicate := claimedDest[destKey]
-				if !duplicate {
-					claimedDest[destKey] = struct{}{}
-				}
-				destMu.Unlock()
-				if duplicate {
-					res.Status = "error"
-					res.Error = "pasta de destino duplicada neste lote"
 					results[idx] = res
 					emit(model.CloneProgressEvent{
 						RunID: req.RunID, FullName: fullName, Name: name, Branch: branch,
