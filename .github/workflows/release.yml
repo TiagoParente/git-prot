@@ -2,6 +2,10 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - 'VERSION'
     tags:
       - 'v*'
   workflow_dispatch:
@@ -13,6 +17,9 @@ jobs:
   build-linux-deb:
     name: Build Linux (.deb)
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
 
     steps:
       - name: Checkout repository
@@ -20,14 +27,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify tag matches VERSION
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Resolve and validate VERSION
+        id: version
+        env:
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          GITHUB_REF_VAL: ${{ github.ref }}
         run: |
-          EXPECTED="v$(tr -d '[:space:]' < VERSION)"
-          if [ "${GITHUB_REF_NAME}" != "${EXPECTED}" ]; then
-            echo "Erro: tag ${GITHUB_REF_NAME} não bate com VERSION (${EXPECTED})." >&2
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Erro: versão inválida em VERSION: '${VERSION}'." >&2
             exit 1
           fi
+          TAG="v${VERSION}"
+          if [[ "${GITHUB_REF_VAL}" == refs/tags/v* ]] && [ "${GITHUB_REF_NAME_VAL}" != "${TAG}" ]; then
+            echo "Erro: tag ${GITHUB_REF_NAME_VAL} não bate com VERSION (${TAG})." >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Install native build dependencies
         run: |
@@ -96,21 +113,43 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: build-linux-deb
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
 
     steps:
+      - name: Check if release already exists
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-linux-deb.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ERR_OUT="$(gh release view "${TAG}" --repo "${REPO}" 2>&1 >/dev/null)"; then
+            echo "Release ${TAG} já existe; pulando publicação."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif echo "${ERR_OUT}" | grep -qiE "release not found|HTTP 404"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Erro ao verificar release ${TAG}: ${ERR_OUT}" >&2
+            exit 1
+          fi
+
       - name: Download build artifacts
+        if: steps.check.outputs.exists == 'false'
         uses: actions/download-artifact@v4
         with:
           name: linux-deb
           path: dist
 
       - name: Upload release assets
+        if: steps.check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.build-linux-deb.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          overwrite_files: false
           files: |
             dist/gitprot_*.deb
             dist/SHA256SUMS.txt
