@@ -601,6 +601,9 @@ func (s *Store) ListRepositories(workspaceID string) ([]model.Repository, error)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.ensureOpenLocked(); err != nil {
+		return nil, err
+	}
 
 	rows, err := s.sql.Query("SELECT "+repoSelectCols+" FROM repositories WHERE workspace_id = ? ORDER BY LOWER(name) ASC;", wsID)
 	if err != nil {

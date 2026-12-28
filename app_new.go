@@ -7,6 +7,7 @@ import (
 
 	"gitprot/internal/github"
 	"gitprot/internal/sshops"
+	"gitprot/internal/updater"
 	"gitprot/internal/vault"
 )
 
@@ -20,5 +21,6 @@ func NewApp() *App {
 		vault:    vault.NewManager(dbPath, vault.OSKeyring{}),
 		ghClient: github.NewClient(),
 		ssh:      sshops.NewManager(),
+		updater:  updater.NewClient(),
 	}
 }

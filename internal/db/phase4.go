@@ -70,6 +70,7 @@ const (
 	SettingDefaultAICLI         = "default_ai_cli"
 	SettingDefaultCloneDir      = "default_clone_dir"
 	SettingDefaultCloneProtocol = "default_clone_protocol"
+	SettingSyncOnStartup        = "sync_on_startup"
 
 	DefaultAutoLockMinutes = 15
 	MaxAutoLockMinutes     = 240
@@ -209,7 +210,7 @@ func (s *Store) SaveClonePreferences(defaultDir, protocol string) (model.AppPref
 }
 
 // SavePreferences validates and persists non-secret app preferences atomically.
-func (s *Store) SavePreferences(autoLockMinutes int, ideCommand string) (model.AppPreferences, error) {
+func (s *Store) SavePreferences(autoLockMinutes int, ideCommand string, syncOnStartup bool) (model.AppPreferences, error) {
 	if autoLockMinutes < 0 || autoLockMinutes > MaxAutoLockMinutes {
 		return model.AppPreferences{}, fmt.Errorf("tempo de auto-lock inválido (use 0 para desativar ou entre 1 e %d minutos)", MaxAutoLockMinutes)
 	}
@@ -241,6 +242,10 @@ func (s *Store) SavePreferences(autoLockMinutes int, ideCommand string) (model.A
 		_ = tx.Rollback()
 		return model.AppPreferences{}, fmt.Errorf("salvar comando IDE: %w", err)
 	}
+	if _, err := tx.Exec(upsert, SettingSyncOnStartup, strconv.FormatBool(syncOnStartup), now); err != nil {
+		_ = tx.Rollback()
+		return model.AppPreferences{}, fmt.Errorf("salvar sincronização ao abrir: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return model.AppPreferences{}, fmt.Errorf("commit preferências: %w", err)
 	}
@@ -249,12 +254,13 @@ func (s *Store) SavePreferences(autoLockMinutes int, ideCommand string) (model.A
 
 func (s *Store) getPreferencesUnlocked() (model.AppPreferences, error) {
 	rows, err := s.sql.Query(
-		"SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?, ?);",
+		"SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?, ?, ?);",
 		SettingAutoLockMinutes,
 		SettingIDECommand,
 		SettingDefaultAICLI,
 		SettingDefaultCloneDir,
 		SettingDefaultCloneProtocol,
+		SettingSyncOnStartup,
 	)
 	if err != nil {
 		return model.AppPreferences{}, fmt.Errorf("ler preferências: %w", err)
@@ -266,6 +272,7 @@ func (s *Store) getPreferencesUnlocked() (model.AppPreferences, error) {
 	defaultAICLI := ""
 	cloneDir := ""
 	cloneProto := DefaultCloneProtocol
+	syncOnStartup := false
 	for rows.Next() {
 		var k, v string
 		if scanErr := rows.Scan(&k, &v); scanErr != nil {
@@ -293,6 +300,8 @@ func (s *Store) getPreferencesUnlocked() (model.AppPreferences, error) {
 			if p == "ssh" || p == "https" {
 				cloneProto = p
 			}
+		case SettingSyncOnStartup:
+			syncOnStartup = strings.EqualFold(strings.TrimSpace(v), "true")
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -305,6 +314,7 @@ func (s *Store) getPreferencesUnlocked() (model.AppPreferences, error) {
 		DefaultAICLI:         defaultAICLI,
 		DefaultCloneDir:      cloneDir,
 		DefaultCloneProtocol: cloneProto,
+		SyncOnStartup:        syncOnStartup,
 	}, nil
 }
 

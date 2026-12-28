@@ -31,14 +31,18 @@ import type {
   ServerProfile,
   ServerProfileInput,
   SystemGroup,
+  UpdateInfo,
   VaultStatus,
   Workspace,
   WorkspaceCloneConfig,
   WorkspaceInput,
+  WorkspaceSyncResult,
 } from '../types';
 
 interface WailsAppBindings {
   GetVaultStatus(): Promise<VaultStatus>;
+  CheckForUpdates(): Promise<UpdateInfo>;
+  InstallUpdate(): Promise<void>;
   InitVault(): Promise<InitVaultResult>;
   LockVault(): Promise<VaultStatus>;
   UnlockVaultWithKeyring(): Promise<VaultStatus>;
@@ -68,6 +72,7 @@ interface WailsAppBindings {
   RefreshGroupLocalStatus(groupID: string): Promise<RepoSyncStatus[]>;
   SyncRepository(repoID: string): Promise<RepoSyncStatus>;
   SyncGroup(groupID: string): Promise<GroupSyncResult>;
+  SyncWorkspace(workspaceID: string): Promise<WorkspaceSyncResult>;
 
   GetGitHubPATStatus(workspaceID: string): Promise<GitHubPATStatus>;
   SaveGitHubPAT(workspaceID: string, token: string): Promise<GitHubPATStatus>;
@@ -134,7 +139,7 @@ interface WailsAppBindings {
   OpenRepoInIDE(repoID: string): Promise<string>;
   OpenInAICLI(cliID: string, primaryRepoID: string, extraRepoIDs: string[]): Promise<string>;
   GetPreferences(): Promise<AppPreferences>;
-  SavePreferences(autoLockMinutes: number, ideCommand: string): Promise<AppPreferences>;
+  SavePreferences(autoLockMinutes: number, ideCommand: string, syncOnStartup: boolean): Promise<AppPreferences>;
   SaveClonePreferences(defaultDir: string, protocol: string): Promise<AppPreferences>;
   GetWorkspaceCloneConfig(workspaceID: string): Promise<WorkspaceCloneConfig>;
   SaveWorkspaceCloneSSHHost(workspaceID: string, sshHost: string): Promise<void>;
@@ -193,6 +198,8 @@ export function normalizeError(err: unknown): string {
 
 export const api = {
   getVaultStatus: () => requireApp().GetVaultStatus(),
+  checkForUpdates: () => requireApp().CheckForUpdates(),
+  installUpdate: () => requireApp().InstallUpdate(),
   initVault: () => requireApp().InitVault(),
   lockVault: () => requireApp().LockVault(),
   unlockVaultWithKeyring: () => requireApp().UnlockVaultWithKeyring(),
@@ -223,6 +230,7 @@ export const api = {
   refreshGroupLocalStatus: (groupID: string) => requireApp().RefreshGroupLocalStatus(groupID),
   syncRepository: (repoID: string) => requireApp().SyncRepository(repoID),
   syncGroup: (groupID: string) => requireApp().SyncGroup(groupID),
+  syncWorkspace: (workspaceID: string) => requireApp().SyncWorkspace(workspaceID),
 
   getGitHubPATStatus: (workspaceID: string) => requireApp().GetGitHubPATStatus(workspaceID),
   saveGitHubPAT: (workspaceID: string, token: string) => requireApp().SaveGitHubPAT(workspaceID, token),
@@ -287,8 +295,8 @@ export const api = {
   openInAICLI: (cliID: string, primaryRepoID: string, extraRepoIDs: string[]) =>
     requireApp().OpenInAICLI(cliID, primaryRepoID, extraRepoIDs),
   getPreferences: () => requireApp().GetPreferences(),
-  savePreferences: (autoLockMinutes: number, ideCommand: string) =>
-    requireApp().SavePreferences(autoLockMinutes, ideCommand),
+  savePreferences: (autoLockMinutes: number, ideCommand: string, syncOnStartup: boolean) =>
+    requireApp().SavePreferences(autoLockMinutes, ideCommand, syncOnStartup),
   saveClonePreferences: (defaultDir: string, protocol: string) =>
     requireApp().SaveClonePreferences(defaultDir, protocol),
   getWorkspaceCloneConfig: (workspaceID: string) =>

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,7 @@ import (
 	"gitprot/internal/model"
 	"gitprot/internal/scanner"
 	"gitprot/internal/sshops"
+	"gitprot/internal/updater"
 	"gitprot/internal/vault"
 )
 
@@ -38,7 +40,10 @@ type App struct {
 	vault         *vault.Manager
 	ghClient      *github.Client
 	ssh           *sshops.Manager
+	updater       *updater.Client
 	startupErr    error
+	updateMu      sync.Mutex
+	updating      bool
 	sessionMu     sync.Mutex
 	sessionEpoch  uint64
 	drainingEpoch uint64
@@ -46,6 +51,11 @@ type App struct {
 	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
 	cleanup       func()
+	trayMu        sync.Mutex
+	trayStop      func()
+	trayAvailable bool
+	trayShutdown  bool
+	trayQuitting  atomic.Bool
 }
 
 func (a *App) beginSession() {
@@ -75,15 +85,19 @@ func (a *App) emitIfSessionActive(epoch uint64, eventName string, payload any) {
 }
 
 func (a *App) startup(ctx context.Context) {
+	a.sessionMu.Lock()
 	a.ctx = ctx
+	a.sessionMu.Unlock()
 	state, err := a.vault.Startup()
 	a.startupErr = err
 	if state == model.VaultUnlocked {
 		a.beginSession()
 	}
+	a.startTray()
 }
 
 func (a *App) shutdown(_ context.Context) {
+	defer a.stopTray()
 	a.sessionMu.Lock()
 	a.locking = true
 	a.drainingEpoch = a.sessionEpoch
@@ -163,7 +177,109 @@ func (a *App) LockVault() (model.VaultStatus, error) {
 	a.locking = false
 	a.sessionMu.Unlock()
 
-	return a.buildStatus(err), err
+	status := a.buildStatus(err)
+	if ctx := a.getAppContext(); ctx != nil {
+		runtime.EventsEmit(ctx, "vault:locked", status)
+	}
+	return status, err
+}
+
+func (a *App) getUpdater() *updater.Client {
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+	if a.updater == nil {
+		a.updater = updater.NewClient()
+	}
+	return a.updater
+}
+
+// CheckForUpdates checks the public GitHub Releases API for a newer version of gitProt.
+// Does not require the local vault to be unlocked.
+func (a *App) CheckForUpdates() (model.UpdateInfo, error) {
+	ctx := a.getAppContext()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.getUpdater().CheckLatest(ctx, strings.TrimSpace(embeddedVersion))
+}
+
+// InstallUpdate downloads, verifies SHA-256, installs the latest Linux .deb via pkexec dpkg -i,
+// relaunches gitProt, and closes the running instance.
+func (a *App) InstallUpdate() error {
+	a.updateMu.Lock()
+	if a.updating {
+		a.updateMu.Unlock()
+		return fmt.Errorf("atualização já está em andamento")
+	}
+	a.updating = true
+	if a.updater == nil {
+		a.updater = updater.NewClient()
+	}
+	upd := a.updater
+	a.updateMu.Unlock()
+	defer func() {
+		a.updateMu.Lock()
+		a.updating = false
+		a.updateMu.Unlock()
+	}()
+
+	emit := func(stage, message string) {
+		if ctx := a.getAppContext(); ctx != nil {
+			runtime.EventsEmit(ctx, "updater:status", model.UpdateStatusEvent{
+				Stage:   stage,
+				Message: message,
+			})
+		}
+	}
+
+	ctx := a.getAppContext()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	info, err := upd.CheckLatest(ctx, strings.TrimSpace(embeddedVersion))
+	if err != nil {
+		emit("error", err.Error())
+		return err
+	}
+	if !info.UpdateAvailable {
+		return fmt.Errorf("você já está na versão mais recente (v%s)", info.CurrentVersion)
+	}
+	if !info.CanAutoInstall {
+		err := fmt.Errorf("instalação automática indisponível neste ambiente (use o link da release)")
+		emit("error", err.Error())
+		return err
+	}
+
+	debPath, tmpDir, err := upd.DownloadAndVerify(ctx, info, emit)
+	if err != nil {
+		emit("error", err.Error())
+		return err
+	}
+	defer func() {
+		_ = os.RemoveAll(tmpDir)
+	}()
+
+	emit("installing", "Solicitando permissão do sistema para instalar…")
+	if err := updater.InstallDeb(ctx, debPath); err != nil {
+		emit("error", err.Error())
+		return err
+	}
+
+	emit("restarting", fmt.Sprintf("Atualizado para v%s. Reiniciando…", info.LatestVersion))
+	a.trayQuitting.Store(true)
+	if err := updater.RelaunchApp(); err != nil {
+		a.trayQuitting.Store(false)
+		emit("error", fmt.Sprintf("Instalado, mas não foi possível reiniciar automaticamente: %v", err))
+		return err
+	}
+	if c := a.getAppContext(); c != nil {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			runtime.Quit(c)
+		}()
+	}
+	return nil
 }
 
 // UnlockVaultWithKeyring tries to unlock the vault using the key stored in the OS keyring.
@@ -551,6 +667,52 @@ func (a *App) SyncGroup(groupID string) (model.GroupSyncResult, error) {
 		Results: results,
 	}
 	for _, st := range results {
+		_ = store.UpdateRepoGitStatus(st, st.Error == "")
+		if st.Error != "" {
+			out.Failed++
+		} else {
+			out.Succeeded++
+		}
+	}
+	return out, nil
+}
+
+// SyncWorkspace runs parallel git fetch --all --prune (max 4 workers) across all repos in a workspace.
+func (a *App) SyncWorkspace(workspaceID string) (model.WorkspaceSyncResult, error) {
+	ctx, epoch, err := a.activeSessionContext()
+	if err != nil {
+		return model.WorkspaceSyncResult{}, err
+	}
+	store, err := a.vault.Store()
+	if err != nil {
+		return model.WorkspaceSyncResult{}, err
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	exists, err := store.WorkspaceExists(wsID)
+	if err != nil {
+		return model.WorkspaceSyncResult{}, err
+	}
+	if !exists {
+		return model.WorkspaceSyncResult{}, fmt.Errorf("workspace não encontrado")
+	}
+	repos, err := store.ListRepositories(wsID)
+	if err != nil {
+		return model.WorkspaceSyncResult{}, err
+	}
+
+	results := gitops.SyncRepositories(ctx, repos, 4)
+	if !a.isSessionActive(epoch) || ctx.Err() != nil {
+		return model.WorkspaceSyncResult{}, fmt.Errorf("sincronização interrompida: cofre bloqueado")
+	}
+	out := model.WorkspaceSyncResult{
+		WorkspaceID: wsID,
+		Total:       len(results),
+		Results:     results,
+	}
+	for _, st := range results {
+		if !a.isSessionActive(epoch) || ctx.Err() != nil {
+			return model.WorkspaceSyncResult{}, fmt.Errorf("sincronização interrompida: cofre bloqueado")
+		}
 		_ = store.UpdateRepoGitStatus(st, st.Error == "")
 		if st.Error != "" {
 			out.Failed++
@@ -1819,8 +1981,8 @@ func (a *App) GetPreferences() (model.AppPreferences, error) {
 	return prefs, nil
 }
 
-// SavePreferences validates and persists Auto-Lock minutes and IDE binary command in encrypted SQLite.
-func (a *App) SavePreferences(autoLockMinutes int, ideCommand string) (model.AppPreferences, error) {
+// SavePreferences validates and persists Auto-Lock minutes, IDE binary command, and auto-sync toggle in encrypted SQLite.
+func (a *App) SavePreferences(autoLockMinutes int, ideCommand string, syncOnStartup bool) (model.AppPreferences, error) {
 	if _, _, err := a.activeSessionContext(); err != nil {
 		return model.AppPreferences{}, err
 	}
@@ -1831,7 +1993,7 @@ func (a *App) SavePreferences(autoLockMinutes int, ideCommand string) (model.App
 	if _, err := ideops.ValidateIDECommand(ideCommand); err != nil {
 		return model.AppPreferences{}, err
 	}
-	prefs, err := store.SavePreferences(autoLockMinutes, ideCommand)
+	prefs, err := store.SavePreferences(autoLockMinutes, ideCommand, syncOnStartup)
 	if err != nil {
 		return model.AppPreferences{}, err
 	}
@@ -1844,7 +2006,7 @@ func (a *App) SavePreferences(autoLockMinutes int, ideCommand string) (model.App
 		Category:   "settings",
 		TargetName: "preferencias",
 		Status:     "ok",
-		Detail:     fmt.Sprintf("auto_lock_min=%d ide=%s", prefs.AutoLockMinutes, ideLabel),
+		Detail:     fmt.Sprintf("auto_lock_min=%d ide=%s sync_on_startup=%t", prefs.AutoLockMinutes, ideLabel, prefs.SyncOnStartup),
 	})
 	prefs.DetectedIDE = ideops.DetectIDE()
 	prefs.DetectedAICLIs = cliops.DetectTools()

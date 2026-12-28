@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   AlertCircle,
+  ArrowUpCircle,
   ChevronDown,
   ChevronRight,
   CloudDownload,
@@ -21,7 +22,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, isWailsRuntime, normalizeError } from './api/client';
+import { api, isWailsRuntime, normalizeError, onWailsEvent } from './api/client';
 import { AICLIModal } from './components/AICLIModal';
 import { AuditLogModal } from './components/AuditLogModal';
 import { CloneGitHubModal } from './components/CloneGitHubModal';
@@ -55,6 +56,8 @@ import type {
   SystemGroup,
   ThemeMode,
   ToastItem,
+  UpdateInfo,
+  UpdateStatusEvent,
   VaultStatus,
   Workspace,
   WorkspaceInput,
@@ -135,6 +138,7 @@ export function App() {
   const [issuesRefreshKey, setIssuesRefreshKey] = useState(0);
 
   const [syncingGroup, setSyncingGroup] = useState(false);
+  const [syncingWorkspace, setSyncingWorkspace] = useState(false);
   const [syncingRepoIds, setSyncingRepoIds] = useState<Record<string, boolean>>({});
 
   // Drag & drop group reordering and repo-to-group move state
@@ -159,6 +163,7 @@ export function App() {
     detected_ai_clis: [],
     default_clone_dir: '',
     default_clone_protocol: 'ssh',
+    sync_on_startup: false,
   });
   const [workspaceModal, setWorkspaceModal] = useState<{ mode: 'create' | 'edit'; workspace?: Workspace } | null>(null);
   const [groupModal, setGroupModal] = useState<{ mode: 'create' | 'edit'; group?: SystemGroup } | null>(null);
@@ -173,10 +178,17 @@ export function App() {
   const [editingRepo, setEditingRepo] = useState<Repository | null>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusEvent | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const vaultEpochRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const activeGroupIdRef = useRef<string | null>(null);
   activeGroupIdRef.current = activeGroupId;
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  activeWorkspaceIdRef.current = activeWorkspaceId;
+  const lastAutoSyncedWsRef = useRef<string | null>(null);
 
   const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
     const id = `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
@@ -300,6 +312,47 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runtimeAvailable]);
 
+  useEffect(() => {
+    if (!runtimeAvailable) return;
+    let alive = true;
+    api
+      .checkForUpdates()
+      .then((info) => {
+        if (alive && info.update_available) {
+          setUpdateInfo(info);
+        }
+      })
+      .catch(() => {
+        // Offline or rate-limited; keep startup silent.
+      });
+    const unsubscribe = onWailsEvent<UpdateStatusEvent>('updater:status', (evt) => {
+      if (!alive) return;
+      setUpdateStatus(evt);
+      if (evt.stage === 'error') {
+        setInstallingUpdate(false);
+        pushToast('error', evt.message);
+      }
+    });
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [pushToast, runtimeAvailable]);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateStatus({ stage: 'downloading', message: `Preparando atualização v${updateInfo.latest_version}…` });
+    try {
+      await api.installUpdate();
+    } catch (err) {
+      const msg = normalizeError(err);
+      setUpdateStatus(null);
+      setInstallingUpdate(false);
+      pushToast('error', msg);
+    }
+  }, [installingUpdate, pushToast, updateInfo]);
+
   // Refresh local Git status offline when switching groups.
   useEffect(() => {
     if (vaultStatus.state !== 'unlocked' || !activeGroupId || activeGroupId === UNGROUPED_ID) {
@@ -363,8 +416,7 @@ export function App() {
     };
   }, [draggingCol]);
 
-  const handleLockVault = useCallback(async () => {
-    if (!runtimeAvailable) return;
+  const clearLockedUIState = useCallback(() => {
     vaultEpochRef.current += 1;
     workspaceEpochRef.current += 1;
     setPendingRecoveryKey(null);
@@ -379,7 +431,9 @@ export function App() {
     setOpenIssuesCount(null);
     setIssuesRefreshKey(0);
     setSyncingGroup(false);
+    setSyncingWorkspace(false);
     setSyncingRepoIds({});
+    lastAutoSyncedWsRef.current = null;
     setDraggedGroupId(null);
     setDragOverGroupId(null);
     setDraggedRepoId(null);
@@ -403,6 +457,11 @@ export function App() {
     setGroupContextMenu(null);
     setDeletingGroup(null);
     setEditingRepo(null);
+  }, []);
+
+  const handleLockVault = useCallback(async () => {
+    if (!runtimeAvailable) return;
+    clearLockedUIState();
     setVaultStatus((prev) => ({ ...prev, state: 'locked' }));
     try {
       const status = await api.lockVault();
@@ -411,7 +470,15 @@ export function App() {
       setVaultStatus((prev) => ({ ...prev, state: 'locked' }));
       setAuthError(normalizeError(err));
     }
-  }, [runtimeAvailable]);
+  }, [clearLockedUIState, runtimeAvailable]);
+
+  useEffect(() => {
+    if (!runtimeAvailable) return;
+    return onWailsEvent<VaultStatus>('vault:locked', (status) => {
+      clearLockedUIState();
+      setVaultStatus((prev) => ({ ...prev, ...status, state: 'locked' }));
+    });
+  }, [clearLockedUIState, runtimeAvailable]);
 
   const handleSyncGroup = useCallback(async () => {
     if (!activeGroupId || activeGroupId === UNGROUPED_ID || syncingGroup) return;
@@ -497,6 +564,119 @@ export function App() {
       if (epoch === vaultEpochRef.current) setSyncingGroup(false);
     }
   }, [activeGroupId, patConfigured, pushToast, syncingGroup]);
+
+  const runWorkspaceAutoSync = useCallback(
+    async (wsId: string, shouldSyncIssues: boolean) => {
+      const epoch = vaultEpochRef.current;
+      const wsEpoch = workspaceEpochRef.current;
+      setSyncingWorkspace(true);
+      try {
+        const [gitOutcome, issuesOutcome] = await Promise.allSettled([
+          api.syncWorkspace(wsId),
+          shouldSyncIssues ? api.syncWorkspaceIssues(wsId) : Promise.resolve(null),
+        ]);
+        if (epoch !== vaultEpochRef.current || wsEpoch !== workspaceEpochRef.current) return;
+
+        const summaryParts: string[] = [];
+        let hasWarning = false;
+
+        if (gitOutcome.status === 'fulfilled') {
+          const res = gitOutcome.value;
+          const map = new Map(res.results.map((s) => [s.repo_id, s]));
+          setRepos((prev) =>
+            prev.map((r) => {
+              const s = map.get(r.id);
+              if (!s) return r;
+              return {
+                ...r,
+                current_branch: s.current_branch,
+                ahead_count: s.ahead_count,
+                behind_count: s.behind_count,
+                dirty_count: s.dirty_count,
+                last_error: s.error ?? '',
+                last_sync_at: s.synced_at || r.last_sync_at,
+              };
+            }),
+          );
+          if (res.total > 0) {
+            if (res.failed > 0) {
+              hasWarning = true;
+              summaryParts.push(`${res.succeeded}/${res.total} repo(s) Git (${res.failed} com erro)`);
+            } else {
+              summaryParts.push(`${res.succeeded} repo(s) Git`);
+            }
+          }
+        } else {
+          hasWarning = true;
+          summaryParts.push(`Git falhou: ${normalizeError(gitOutcome.reason)}`);
+        }
+
+        if (shouldSyncIssues) {
+          if (issuesOutcome.status === 'fulfilled' && issuesOutcome.value) {
+            const iRes = issuesOutcome.value;
+            setIssuesRefreshKey((k) => k + 1);
+            const currentGroupId = activeGroupIdRef.current;
+            const [wsOpenCount, groupOpenRes] = await Promise.all([
+              api.countWorkspaceOpenIssues(wsId).catch(() => null),
+              currentGroupId && currentGroupId !== UNGROUPED_ID
+                ? api.listGroupIssues(currentGroupId, 'open', '', '').catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            if (epoch !== vaultEpochRef.current || wsEpoch !== workspaceEpochRef.current) return;
+            if (wsOpenCount !== null) setWorkspaceOpenIssuesCount(wsOpenCount);
+            if (groupOpenRes && activeGroupIdRef.current === currentGroupId) {
+              setOpenIssuesCount(groupOpenRes.issues.length);
+            }
+            if (iRes.warnings && iRes.warnings.length > 0) {
+              hasWarning = true;
+              summaryParts.push(`${iRes.issues_synced} issue(s) (${iRes.warnings.length} aviso(s))`);
+            } else if (iRes.repos_synced > 0 || iRes.issues_synced > 0) {
+              summaryParts.push(`${iRes.issues_synced} issue(s)`);
+            }
+          } else if (issuesOutcome.status === 'rejected') {
+            hasWarning = true;
+            summaryParts.push(`Issues falhou: ${normalizeError(issuesOutcome.reason)}`);
+          }
+        }
+
+        if (summaryParts.length > 0) {
+          pushToast(
+            hasWarning ? 'warning' : 'success',
+            `Workspace atualizado${hasWarning ? ' (parcial)' : ''}: ${summaryParts.join(' · ')}.`,
+          );
+        }
+      } catch (err) {
+        if (epoch !== vaultEpochRef.current || wsEpoch !== workspaceEpochRef.current) return;
+        pushToast('error', normalizeError(err));
+      } finally {
+        if (epoch === vaultEpochRef.current && wsEpoch === workspaceEpochRef.current) {
+          setSyncingWorkspace(false);
+        }
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    if (
+      vaultStatus.state !== 'unlocked' ||
+      !preferences.sync_on_startup ||
+      !activeWorkspaceId ||
+      !patLoaded
+    ) {
+      return;
+    }
+    if (lastAutoSyncedWsRef.current === activeWorkspaceId) return;
+    lastAutoSyncedWsRef.current = activeWorkspaceId;
+    void runWorkspaceAutoSync(activeWorkspaceId, patConfigured);
+  }, [
+    vaultStatus.state,
+    preferences.sync_on_startup,
+    activeWorkspaceId,
+    patLoaded,
+    patConfigured,
+    runWorkspaceAutoSync,
+  ]);
 
   const handleSyncSingleRepo = useCallback(
     async (repoId: string) => {
@@ -660,6 +840,7 @@ export function App() {
     setActiveWorkspaceId(wsId);
     setPatConfigured(false);
     setPatLoaded(false);
+    setSyncingWorkspace(false);
     setFocusedRepoId(null);
     setExpandedPanel(null);
     setActiveGroupId(null);
@@ -1079,6 +1260,7 @@ export function App() {
         workspaces={workspaces}
         activeWorkspace={activeWorkspace}
         syncingGroup={syncingGroup}
+        syncingWorkspace={syncingWorkspace}
         canSyncGroup={Boolean(activeGroup && groupRepos.length > 0)}
         patConfigured={patConfigured}
         onSelectWorkspace={(id) => void handleSelectWorkspace(id)}
@@ -1090,6 +1272,65 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setShowSettings(true)}
       />
+
+      {updateInfo?.update_available && !updateDismissed && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-info-border bg-info-bg px-4 py-1.5 text-[12px] text-info-text"
+        >
+          <span className="inline-flex min-w-0 items-center gap-2">
+            {installingUpdate ? (
+              <Loader2 size={13} className="shrink-0 animate-spin" />
+            ) : (
+              <ArrowUpCircle size={13} className="shrink-0" />
+            )}
+            <span className="truncate">
+              {installingUpdate && updateStatus?.message ? (
+                updateStatus.message
+              ) : (
+                <>
+                  Nova versão <strong className="tabular-mono font-semibold">v{updateInfo.latest_version}</strong>{' '}
+                  disponível (atual: <span className="tabular-mono">v{updateInfo.current_version}</span>).
+                </>
+              )}
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            {!installingUpdate && updateInfo.can_auto_install && (
+              <button
+                type="button"
+                onClick={() => void handleInstallUpdate()}
+                className="rounded-[var(--radius-sm)] bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover"
+              >
+                Atualizar agora
+              </button>
+            )}
+            {!installingUpdate && !updateInfo.can_auto_install && updateInfo.release_url && (
+              <button
+                type="button"
+                onClick={() =>
+                  void api.openExternalURL(updateInfo.release_url).catch((err) => {
+                    pushToast('error', normalizeError(err));
+                  })
+                }
+                className="rounded-[var(--radius-sm)] border border-info-border bg-surface px-2.5 py-1 text-[11px] font-medium text-text-primary hover:bg-hover"
+              >
+                Ver release
+              </button>
+            )}
+            {!installingUpdate && (
+              <button
+                type="button"
+                onClick={() => setUpdateDismissed(true)}
+                aria-label="Dispensar aviso de atualização"
+                className="rounded-[var(--radius-sm)] p-0.5 text-info-text/80 hover:bg-hover hover:text-text-primary"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {!vaultStatus.git_ready && (
         <div className="border-b border-danger-border bg-danger-bg px-4 py-1.5 text-[12px] text-danger-text">
@@ -2181,6 +2422,36 @@ export function App() {
           onClose={() => setShowAudit(false)}
         />
       )}
+
+      <footer className="flex h-[24px] shrink-0 items-center justify-between gap-3 border-t border-border-subtle bg-sidebar px-3 text-[10.5px] text-text-muted">
+        <span className="tabular-mono truncate whitespace-nowrap">
+          {vaultStatus.app_version ? `gitProt v${vaultStatus.app_version}` : 'gitProt'}
+        </span>
+        {updateInfo?.update_available &&
+          updateDismissed &&
+          (updateInfo.can_auto_install || Boolean(updateInfo.release_url)) && (
+            <button
+              type="button"
+              disabled={installingUpdate}
+              onClick={() => {
+                setUpdateDismissed(false);
+                if (updateInfo.can_auto_install) {
+                  void handleInstallUpdate();
+                } else if (updateInfo.release_url) {
+                  void api.openExternalURL(updateInfo.release_url).catch((err) => {
+                    pushToast('error', normalizeError(err));
+                  });
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium text-info-text hover:underline disabled:opacity-50"
+            >
+              <ArrowUpCircle size={11} />
+              <span className="tabular-mono">
+                {installingUpdate ? 'Atualizando…' : `Atualizar para v${updateInfo.latest_version}`}
+              </span>
+            </button>
+          )}
+      </footer>
 
       <ToastStack items={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
     </div>

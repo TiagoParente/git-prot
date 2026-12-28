@@ -157,6 +157,15 @@ type GroupSyncResult struct {
 	Results   []RepoSyncStatus `json:"results"`
 }
 
+// WorkspaceSyncResult summarizes a parallel git fetch across all repos in a workspace.
+type WorkspaceSyncResult struct {
+	WorkspaceID string           `json:"workspace_id"`
+	Total       int              `json:"total"`
+	Succeeded   int              `json:"succeeded"`
+	Failed      int              `json:"failed"`
+	Results     []RepoSyncStatus `json:"results"`
+}
+
 // GitHubPATStatus exposes whether a workspace has a GitHub PAT saved in the OS keyring without leaking its value.
 type GitHubPATStatus struct {
 	WorkspaceID string `json:"workspace_id"`
@@ -453,6 +462,26 @@ type AppPreferences struct {
 	DetectedAICLIs       []AICLITool `json:"detected_ai_clis"`       // read-only list populated at runtime
 	DefaultCloneDir      string      `json:"default_clone_dir"`      // remembered destination folder for GitHub clones
 	DefaultCloneProtocol string      `json:"default_clone_protocol"` // "ssh" (default) | "https"
+	SyncOnStartup        bool        `json:"sync_on_startup"`        // auto-sync active workspace on open and switch
+}
+
+// UpdateInfo describes the latest public GitHub release compared to the running version.
+type UpdateInfo struct {
+	CurrentVersion  string `json:"current_version"`
+	LatestVersion   string `json:"latest_version"`
+	UpdateAvailable bool   `json:"update_available"`
+	ReleaseURL      string `json:"release_url"`
+	AssetName       string `json:"asset_name"`
+	AssetURL        string `json:"asset_url"`
+	ChecksumsURL    string `json:"checksums_url"`
+	CanAutoInstall  bool   `json:"can_auto_install"`
+	ReleaseNotes    string `json:"release_notes,omitempty"`
+}
+
+// UpdateStatusEvent reports live progress while downloading, verifying, and installing an update.
+type UpdateStatusEvent struct {
+	Stage   string `json:"stage"` // downloading | verifying | installing | restarting | error
+	Message string `json:"message"`
 }
 
 // --- GitHub Quick Clone ---

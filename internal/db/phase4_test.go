@@ -23,27 +23,27 @@ func TestPhase4PreferencesAndAuditLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPreferences default: %v", err)
 	}
-	if prefs.AutoLockMinutes != DefaultAutoLockMinutes || prefs.IDECommand != "" {
+	if prefs.AutoLockMinutes != DefaultAutoLockMinutes || prefs.IDECommand != "" || prefs.SyncOnStartup {
 		t.Fatalf("unexpected defaults: %+v", prefs)
 	}
 
 	// Validation bounds
-	if _, err := store.SavePreferences(-1, ""); err == nil {
+	if _, err := store.SavePreferences(-1, "", false); err == nil {
 		t.Fatalf("expected error for negative auto_lock_minutes")
 	}
-	if _, err := store.SavePreferences(MaxAutoLockMinutes+1, ""); err == nil {
+	if _, err := store.SavePreferences(MaxAutoLockMinutes+1, "", false); err == nil {
 		t.Fatalf("expected error for oversized auto_lock_minutes")
 	}
 
 	// Save and reload
-	if _, err := store.SavePreferences(30, "cursor"); err != nil {
+	if _, err := store.SavePreferences(30, "cursor", true); err != nil {
 		t.Fatalf("SavePreferences: %v", err)
 	}
 	prefs, err = store.GetPreferences()
 	if err != nil {
 		t.Fatalf("GetPreferences reload: %v", err)
 	}
-	if prefs.AutoLockMinutes != 30 || prefs.IDECommand != "cursor" || prefs.DefaultCloneProtocol != DefaultCloneProtocol {
+	if prefs.AutoLockMinutes != 30 || prefs.IDECommand != "cursor" || prefs.DefaultCloneProtocol != DefaultCloneProtocol || !prefs.SyncOnStartup {
 		t.Fatalf("unexpected saved prefs: %+v", prefs)
 	}
 
@@ -63,12 +63,12 @@ func TestPhase4PreferencesAndAuditLogs(t *testing.T) {
 		t.Fatalf("unexpected clone prefs: %+v", prefs)
 	}
 	// SavePreferences must preserve clone preferences in return value
-	prefs, err = store.SavePreferences(15, "code")
+	prefs, err = store.SavePreferences(15, "code", false)
 	if err != nil {
 		t.Fatalf("SavePreferences preserve: %v", err)
 	}
-	if prefs.DefaultCloneDir != cloneDir || prefs.DefaultCloneProtocol != "https" {
-		t.Fatalf("SavePreferences dropped clone prefs: %+v", prefs)
+	if prefs.DefaultCloneDir != cloneDir || prefs.DefaultCloneProtocol != "https" || prefs.SyncOnStartup {
+		t.Fatalf("SavePreferences dropped clone prefs or sync_on_startup: %+v", prefs)
 	}
 
 	// Default AI CLI validation and persistence
@@ -86,12 +86,12 @@ func TestPhase4PreferencesAndAuditLogs(t *testing.T) {
 		t.Fatalf("expected default_ai_cli=agy, got %q", prefs.DefaultAICLI)
 	}
 	// SavePreferences must preserve default_ai_cli
-	prefs, err = store.SavePreferences(20, "code")
+	prefs, err = store.SavePreferences(20, "code", true)
 	if err != nil {
 		t.Fatalf("SavePreferences preserve ai cli: %v", err)
 	}
-	if prefs.DefaultAICLI != "agy" {
-		t.Fatalf("SavePreferences dropped default_ai_cli: %+v", prefs)
+	if prefs.DefaultAICLI != "agy" || !prefs.SyncOnStartup {
+		t.Fatalf("SavePreferences dropped default_ai_cli or sync_on_startup: %+v", prefs)
 	}
 
 	// Group creation for audit test

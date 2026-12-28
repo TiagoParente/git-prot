@@ -180,6 +180,9 @@ func (s *Store) WorkspaceExists(id string) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.ensureOpenLocked(); err != nil {
+		return false, err
+	}
 	var count int
 	if err := s.sql.QueryRow("SELECT COUNT(*) FROM workspaces WHERE id = ?;", trimmed).Scan(&count); err != nil {
 		return false, err

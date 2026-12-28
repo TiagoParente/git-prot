@@ -19,6 +19,7 @@ interface TopBarProps {
   workspaces: Workspace[];
   activeWorkspace: Workspace | null;
   syncingGroup: boolean;
+  syncingWorkspace?: boolean;
   canSyncGroup: boolean;
   patConfigured: boolean;
   onSelectWorkspace: (workspaceId: string) => void;
@@ -37,6 +38,7 @@ export function TopBar({
   workspaces,
   activeWorkspace,
   syncingGroup,
+  syncingWorkspace = false,
   canSyncGroup,
   patConfigured,
   onSelectWorkspace,
@@ -181,6 +183,19 @@ export function TopBar({
       </button>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {syncingWorkspace && !syncingGroup && (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-label={`Atualizando repositórios e issues de ${activeWorkspace?.name ?? 'workspace'}`}
+            title={`Atualizando repositórios e issues de ${activeWorkspace?.name ?? 'workspace'}...`}
+            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border border-info-border bg-info-bg px-2 text-[11px] font-medium text-info-text"
+          >
+            <Loader2 size={12} className="shrink-0 animate-spin" />
+            <span className="hidden sm:inline">Atualizando...</span>
+          </div>
+        )}
+
         <button
           type="button"
           disabled={!canSyncGroup || syncingGroup}

@@ -134,6 +134,14 @@ export interface GroupSyncResult {
   results: RepoSyncStatus[];
 }
 
+export interface WorkspaceSyncResult {
+  workspace_id: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: RepoSyncStatus[];
+}
+
 export interface GitHubPATStatus {
   workspace_id: string;
   configured: boolean;
@@ -398,6 +406,24 @@ export interface AppPreferences {
   detected_ai_clis: AICLITool[];
   default_clone_dir: string;
   default_clone_protocol: 'ssh' | 'https' | string;
+  sync_on_startup: boolean;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  asset_name: string;
+  asset_url: string;
+  checksums_url: string;
+  can_auto_install: boolean;
+  release_notes?: string;
+}
+
+export interface UpdateStatusEvent {
+  stage: 'downloading' | 'verifying' | 'installing' | 'restarting' | 'error' | string;
+  message: string;
 }
 
 export interface RemoteRepo {
